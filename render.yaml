@@ -1,0 +1,28 @@
+# Render blueprint for the API only. The frontend is deployed on Vercel.
+# Applying this file is a deploy. Do not apply it without approval.
+# Set DATABASE_URL to the Neon connection string and CORS_ORIGINS to the Vercel origin.
+# See docs/deployment.md.
+
+services:
+  - type: web
+    name: dukaaniq-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: APP_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: AI_PROVIDER
+        value: local
+      - key: APP_TIMEZONE
+        value: Asia/Karachi
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
