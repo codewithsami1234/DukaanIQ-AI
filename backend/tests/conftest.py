@@ -9,14 +9,24 @@ import pytest
 from fastapi.testclient import TestClient
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limits():
+    from app.core.rate_limit import limiter
+
+    limiter.clear()
+    yield
+    limiter.clear()
+
+
 @pytest.fixture()
 def client():
     from app.db.base import Base
-    from app.db.session import engine, init_db
+    from app.db.migrate import apply_migrations
+    from app.db.session import engine
     from app.main import app
 
     Base.metadata.drop_all(bind=engine)
-    init_db()
+    apply_migrations(engine)
     with TestClient(app) as test_client:
         yield test_client
 

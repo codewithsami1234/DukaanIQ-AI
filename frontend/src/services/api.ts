@@ -18,11 +18,13 @@ export const TOKEN_KEY = "dukaaniq_token";
 
 export class ApiError extends Error {
   status: number;
+  matches?: { id: number; name: string; phone: string }[];
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, matches?: { id: number; name: string; phone: string }[]) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.matches = matches;
   }
 }
 
@@ -38,7 +40,8 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   if (!response.ok) {
     const detail = data?.detail;
     const message = typeof detail === "string" ? detail : "Request failed";
-    throw new ApiError(response.status, message);
+    const matches = Array.isArray(data?.matches) ? data.matches : undefined;
+    throw new ApiError(response.status, message, matches);
   }
   return data as T;
 }
@@ -53,6 +56,8 @@ export const register = (body: Record<string, string>) =>
   });
 
 export const me = () => api<{ user: AuthResponse["user"]; shop: Shop }>("/api/auth/me");
+
+export const logoutSession = () => api<void>("/api/auth/logout", { method: "POST" });
 
 export const updateShop = (body: Pick<Shop, "name" | "owner_name" | "phone" | "category">) =>
   api<Shop>("/api/auth/shop", { method: "PATCH", body: JSON.stringify(body) });
@@ -74,10 +79,10 @@ export const getMovements = (id: number) => api<{ items: Movement[] }>(`/api/pro
 
 export const getCustomers = (q = "") => api<{ items: Customer[] }>(`/api/customers?q=${encodeURIComponent(q)}`);
 
-export const createCustomer = (body: { name: string; phone?: string; notes?: string }) =>
+export const createCustomer = (body: { name: string; phone?: string; notes?: string; confirm_duplicate?: boolean }) =>
   api<Customer>("/api/customers", { method: "POST", body: JSON.stringify(body) });
 
-export const updateCustomer = (id: number, body: { name: string; phone?: string; notes?: string }) =>
+export const updateCustomer = (id: number, body: { name: string; phone?: string; notes?: string; confirm_duplicate?: boolean }) =>
   api<Customer>(`/api/customers/${id}`, { method: "PATCH", body: JSON.stringify(body) });
 
 export const deleteCustomer = (id: number) => api(`/api/customers/${id}`, { method: "DELETE" });

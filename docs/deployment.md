@@ -1,64 +1,108 @@
-# Production deployment
+# Deployment
 
-The Neon project is linked from this directory. Local development stays on SQLite. Render and Vercel have not been deployed.
+The live application is:
 
-`neon deploy` writes the Postgres settings into `.env.local` at the project root. That file is gitignored. The API reads `DATABASE_URL` from the process environment. Do not copy it into frontend code or into `backend/.env`, which stays on SQLite for local development.
-
-## Architecture
-
-| Piece | Host | What it runs |
+| Part | Where | Address |
 | --- | --- | --- |
-| Frontend | Vercel | The Vite build in `frontend/dist` |
-| API | Render | FastAPI from `backend/` |
-| Database | Neon | PostgreSQL. The API reads `DATABASE_URL`. |
-| Local demo | Your machine | SQLite file `backend/dukaaniq.db` when `APP_ENV` is not `production` |
+| Frontend | Vercel Hobby project `dukaandiq-web` | `https://dukaandiq-web.vercel.app` |
+| API | Vercel Hobby project `dukaaniq-api-live` | `https://dukaaniq-api-live.vercel.app` |
+| Database | Existing Neon PostgreSQL branch | Set only in the API project's environment |
 
-Startup calls `create_all`, which adds missing tables only. It does not drop tables, seed a demo shop, or rewrite rows.
+AWS and Render are not used. `backend/Dockerfile` can build a local container. It is not the production host.
 
-A Neon URL that starts with `postgresql://` or `postgres://` is loaded with the psycopg driver. In production, `sslmode=require` is added when the URL does not already have it.
+An older API project may still answer at `https://dukaandiq-api.vercel.app`. The live frontend does not call it. Leave that project in place unless you decide to remove it yourself.
 
-## Environment variables
+## Local development
 
-Set these on Render. Use placeholders until you paste the real Neon string into Render's secret field. Do not commit that string.
+```powershell
+cd backend
+py -m venv .venv
+.\.venv\Scripts\python -m pip install -r requirements.txt -r requirements-dev.txt
+copy ..\.env.example .env
+.\.venv\Scripts\python -m app.db.migrate
+.\.venv\Scripts\python -m uvicorn app.main:app --reload --port 8000
+```
 
-| Name | Production value |
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Leave `VITE_API_URL` empty locally. Vite proxies `/api` to `http://127.0.0.1:8000`.
+
+## Environment names
+
+Copy `.env.example` for local SQLite. Do not put a real database password or JWT secret in a file that will be committed.
+
+| Name | Where it belongs |
 | --- | --- |
-| `APP_ENV` | `production` |
-| `JWT_SECRET` | A unique random string, at least 32 characters. Render can generate it. |
-| `DATABASE_URL` | `postgresql://USER:PASSWORD@HOST/DATABASE?sslmode=require` |
-| `CORS_ORIGINS` | `https://YOUR-APP.vercel.app` with no trailing slash and no `*` |
-| `AI_PROVIDER` | `local` |
-| `APP_TIMEZONE` | `Asia/Karachi` |
+| `APP_ENV` | `development` locally. `production` on the API project. |
+| `JWT_SECRET` | API only. At least 32 characters. Changing it signs everyone out. |
+| `DATABASE_URL` | API only. Local SQLite, or the Neon URL with `sslmode=require`. |
+| `CORS_ORIGINS` | API only. Production value is `https://dukaandiq-web.vercel.app`. |
+| `AI_PROVIDER` | `local` unless you intentionally configure an external parser. |
+| `APP_TIMEZONE` | `Asia/Karachi`. |
+| `RATE_LIMIT_TRUST_PROXY` | `true` on Vercel. `false` locally. |
+| `DEBUG` | `false` in production. |
+| `VITE_API_URL` | Frontend build only. Production value is `https://dukaaniq-api-live.vercel.app`. |
 
-The API refuses to start in production if the secret is missing or is a known placeholder, if CORS is `*`, localhost, or not `https`, or if the database URL is not PostgreSQL.
+The production process refuses to start if `JWT_SECRET` is short or a known placeholder, if `CORS_ORIGINS` is `*`, localhost, or not `https`, if `DATABASE_URL` is not PostgreSQL with SSL, or if `DEBUG` is enabled.
 
-Set this on Vercel before the build. It is the only frontend setting, and it is not a secret:
+On Vercel the API uses one database connection per request. A long-running process uses the small pool from `DB_POOL_SIZE`.
 
-| Name | Value |
-| --- | --- |
-| `VITE_API_URL` | `https://YOUR-API.onrender.com` with no trailing slash |
+## Migrations
 
-Leave `VITE_API_URL` empty for `npm run dev`. The dev server proxies `/api` to `http://127.0.0.1:8000`.
+`python -m app.db.migrate` is a command you run yourself. Application startup calls `prepare_runtime()`, which only runs `SELECT 1`. It does not import or call `apply_migrations`.
 
-## Steps to deploy
+The production Neon branch has already been migrated. Do not run the write against it again unless you intend another schema change.
 
-1. In Neon, create a Postgres database. Copy the connection string. Do not run it against the local SQLite file.
-2. In Render, create a Python web service from this repo with root directory `backend`, build command `pip install -r requirements.txt`, and start command `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. Health check path: `/api/health`. `render.yaml` describes the same service.
-3. Set the Render variables in the table above. Paste the Neon string only into `DATABASE_URL`.
-4. Deploy the API. The first boot creates empty tables. It does not copy your local shop.
-5. In Vercel, import the repo, set the root directory to `frontend`, and set `VITE_API_URL` to the Render URL. `frontend/vercel.json` builds the Vite app and rewrites client routes to `index.html`.
-6. Put that Vercel origin into Render `CORS_ORIGINS` and redeploy the API if the origin was not known yet.
-7. Run the smoke test below on the public URLs. Register a new shop there. Do not expect the local Noor General Store data to be present.
+```powershell
+cd backend
+.\.venv\Scripts\python -m app.db.migrate --dry-run
+.\.venv\Scripts\python -m app.db.migrate --verify
+```
 
-## Smoke test
+`--dry-run` and `--verify` do not write. They do connect to whatever `DATABASE_URL` is set, so point that variable at the database you mean to inspect.
 
-- `GET /api/health` returns `status: ok` and `database: ok`.
-- The Vercel site loads `/login` and `/register` without calling `localhost`.
-- Register a new shop. The response has no access token, and the browser lands on Sign in.
-- The same email and password sign in, then the dashboard opens.
-- A wrong password stays on Sign in.
-- Opening `/` in a private window sends you to Sign in.
-- `GET /api/auth/me` without a token returns 401.
-- Extract `Aaj 5 kilo cheeni 750 rupay ki biki.` and confirm it. Sales and stock change only after confirm.
-- Redeploy the API. The shop you just created is still there.
-- The browser network panel shows the API host from `VITE_API_URL`, and no database password or `JWT_SECRET`.
+A write against `APP_ENV=production` also requires `--approve-production`. Without that flag the command exits 2 before it writes. There is no automatic undo of a cost or history backfill. Restore a Neon branch or point-in-time copy taken before the write.
+
+## Publish from this computer
+
+GitHub is not required for the live sites. The deploy scripts do nothing when they are only opened or read.
+
+`scripts\deploy-backend.ps1` prints the current Vercel API address and exits. It does not build an image, call AWS, call Vercel, run Git, or migrate.
+
+`scripts\deploy-frontend.ps1` builds the frontend only after you execute it. It publishes to Vercel only after you type `YES`. It rejects localhost and non-HTTPS API origins. It does not run Git or migrations.
+
+`scripts\check-deployment.ps1` sends read-only HTTP requests. Its default backend is `https://dukaaniq-api-live.vercel.app`.
+
+```powershell
+.\scripts\check-deployment.ps1
+```
+
+Production hides `/docs`, so HTTP 404 on that path is the expected result. `/api/health` and `/api/ready` should return 200.
+
+To publish a new API build, from `backend`, with the Vercel CLI already logged in:
+
+```powershell
+vercel deploy --prod --yes --project dukaaniq-api-live
+```
+
+Run that only when you intend to replace the live API. Set secrets in the Vercel project settings. Do not pass the database URL on a command line that will be saved in shell history.
+
+To publish the frontend, pass the real API origin:
+
+```powershell
+.\scripts\deploy-frontend.ps1 -ApiUrl "https://dukaaniq-api-live.vercel.app"
+```
+
+Decline the second prompt if you only wanted a local build.
+
+## Rollback
+
+In the Vercel dashboard, promote the previous production deployment for `dukaandiq-web` or `dukaaniq-api-live`. That does not change Neon. A database restore is a separate Neon operation and should be done only when you mean to replace shop data.
+
+## Hobby limits
+
+Vercel Hobby includes a monthly amount of function use and does not turn itself into a paid plan. If the included amount is used up, the project can be paused until the next period. The API can take a moment to answer after it has been idle.

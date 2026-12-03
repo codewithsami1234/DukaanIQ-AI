@@ -28,7 +28,7 @@ Stock cannot go below zero. Voiding a purchase that has already been sold is rej
 | Explanations | Templates filled with calculated strings | Still local, so numbers stay traceable |
 | Files | `LocalFileStorage` interface, unused | Object storage if uploads are added |
 
-No AWS API is called.
+Production hosting is Vercel Hobby for the site and the API, with the existing Neon database. The application does not call AWS, and it is not deployed on Render.
 
 ## Dates
 

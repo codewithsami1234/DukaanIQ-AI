@@ -1,10 +1,11 @@
 import json
 import re
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session, selectinload
 
 from app.ai.orchestrator import parse_utterance
-from app.ai.parser import Draft
+from app.ai.parser import Draft, amounts_are_grounded
 from app.core.dates import today
 from app.core.errors import AppError
 from app.core.money import format_money, format_qty
@@ -16,6 +17,7 @@ def parse_message(db: Session, shop: Shop, text: str, conversation_id: int | Non
     conversation = _conversation(db, shop, conversation_id, text)
     draft = parse_utterance(text, today())
     _attach_records(db, shop.id, draft)
+    _reject_ungrounded(text, draft)
     message = _summary(draft, shop.currency)
     suggestion_id = None
     if draft.recognized and not draft.needs_clarification:
@@ -65,14 +67,18 @@ def ask_question(db: Session, shop: Shop, question: str, conversation_id: int | 
 
 
 def discard_suggestion(db: Session, shop_id: int, suggestion_id: int) -> dict:
-    suggestion = db.get(AISuggestion, suggestion_id)
-    if suggestion is None or suggestion.shop_id != shop_id:
-        raise AppError("AI suggestion not found.", 404)
-    if suggestion.status != "pending":
+    result = db.execute(
+        update(AISuggestion)
+        .where(AISuggestion.id == suggestion_id, AISuggestion.shop_id == shop_id, AISuggestion.status == "pending")
+        .values(status="discarded")
+    )
+    if result.rowcount != 1:
+        suggestion = db.get(AISuggestion, suggestion_id)
+        if suggestion is None or suggestion.shop_id != shop_id:
+            raise AppError("AI suggestion not found.", 404)
         raise AppError("This AI suggestion was already confirmed or discarded.", 409)
-    suggestion.status = "discarded"
     db.commit()
-    return {"id": suggestion.id, "status": suggestion.status}
+    return {"id": suggestion_id, "status": "discarded"}
 
 
 def list_conversations(db: Session, shop_id: int) -> list[Conversation]:
@@ -128,17 +134,124 @@ def _alias_group(name: str) -> frozenset[str] | None:
     return None
 
 
+def _reject_ungrounded(text: str, draft: Draft) -> None:
+    """A local or external draft cannot become a suggestion unless every figure is written down and named."""
+    if not draft.recognized or draft.needs_clarification:
+        return
+    if not amounts_are_grounded(text, draft):
+        draft.recognized = False
+        draft.needs_clarification = True
+        draft.clarification = "The amount or quantity is not written in the message, so I will not record it."
+        draft.items = []
+        draft.amount_paisa = None
+        return
+    if draft.type in {"sale", "purchase", "credit"} and draft.items and any(not item.matched or item.product_id is None for item in draft.items):
+        draft.recognized = False
+        draft.needs_clarification = True
+        draft.clarification = "I can only use a product that is already saved in this shop."
+        return
+    if draft.type in {"credit", "repayment"} and draft.customer_id is None:
+        draft.recognized = False
+        draft.needs_clarification = True
+        name = draft.customer_name or "that name"
+        draft.clarification = f"I could not find a saved customer named {name}."
+
+
+def posted_suggestion_is_grounded(db: Session, shop_id: int, suggestion_id: int, payload) -> None:
+    """Reject a confirmation whose money, quantity, product, or customer is not in the original message."""
+    suggestion = db.get(AISuggestion, suggestion_id)
+    if suggestion is None or suggestion.shop_id != shop_id:
+        raise AppError("AI suggestion not found.", 404)
+    if suggestion.status != "pending":
+        raise AppError("This AI suggestion was already confirmed or discarded.", 409)
+    try:
+        stored = json.loads(suggestion.parsed_json)
+    except json.JSONDecodeError:
+        stored = {}
+    if not stored.get("recognized"):
+        return
+    from app.ai.parser import DraftItem
+
+    items = [
+        DraftItem(
+            product_name=item.product_name,
+            quantity_millis=item.quantity_millis,
+            unit=item.unit,
+            line_total_paisa=item.line_total_paisa,
+            product_id=item.product_id,
+            matched=item.product_id is not None,
+        )
+        for item in payload.items
+    ]
+    amount = payload.amount_paisa
+    if items and amount is None:
+        amount = sum(item.line_total_paisa for item in payload.items)
+    posted = Draft(
+        recognized=True,
+        needs_clarification=False,
+        clarification=None,
+        type=payload.type,
+        customer_name=None,
+        customer_id=payload.customer_id,
+        occurred_on=payload.occurred_on,
+        date_assumed=False,
+        description=payload.description,
+        items=items,
+        amount_paisa=amount,
+    )
+    if not amounts_are_grounded(suggestion.raw_text, posted):
+        raise AppError("This confirmation does not match the amount written in the original message.", 400)
+    products = db.query(Product).filter(Product.shop_id == shop_id).all()
+    by_id = {product.id: product for product in products}
+    for item in payload.items:
+        product = by_id.get(item.product_id or -1)
+        if product is None or not _product_mentioned(product, suggestion.raw_text):
+            raise AppError("This confirmation names a product that is not in the original message.", 400)
+    if payload.type in {"credit", "repayment"}:
+        if stored.get("customer_id") is None or payload.customer_id != stored.get("customer_id"):
+            raise AppError("This confirmation does not use the customer named in the original message.", 400)
+        customer = db.get(Customer, payload.customer_id)
+        if customer is None or customer.shop_id != shop_id or not _name_in_text(customer.name, suggestion.raw_text):
+            raise AppError("This confirmation does not use the customer named in the original message.", 400)
+
+
+def _name_in_text(name: str, text: str) -> bool:
+    return re.search(rf"\b{re.escape(name.casefold())}\b", text.casefold()) is not None
+
+
+def _product_mentioned(product: Product, text: str) -> bool:
+    folded = text.casefold()
+    if _name_in_text(product.name, folded) or product.name.casefold() in folded:
+        return True
+    tokens = [product.name.casefold(), *product.name.casefold().split()]
+    for token in tokens:
+        group = _alias_group(token)
+        aliases = group or frozenset({token})
+        if any(re.search(rf"\b{re.escape(alias)}\b", folded) for alias in aliases):
+            return True
+    return False
+
+
 def _attach_records(db: Session, shop_id: int, draft: Draft) -> None:
     products = db.query(Product).filter(Product.shop_id == shop_id).all()
     customers = db.query(Customer).filter(Customer.shop_id == shop_id).all()
     if draft.customer_name:
-        match = next((customer for customer in customers if customer.name.casefold() == draft.customer_name.casefold()), None)
-        if match:
-            draft.customer_id = match.id
+        folded = draft.customer_name.casefold()
+        matches = [customer for customer in customers if customer.name.casefold() == folded]
+        if len(matches) > 1:
+            draft.customer_id = None
+            draft.recognized = False
+            draft.needs_clarification = True
+            listed = " or ".join(f"{customer.name} ({customer.phone or 'no phone'})" for customer in matches)
+            draft.clarification = f"Which customer should I use: {listed}?"
+        elif len(matches) == 1:
+            draft.customer_id = matches[0].id
         elif draft.type in {"credit", "repayment"}:
             draft.notes.append(f"No saved customer named {draft.customer_name}. Add them before confirming.")
     if draft.subject_name:
-        named = _match_product(draft.subject_name, products)
+        named, ambiguous = _match_product(draft.subject_name, products)
+        if ambiguous:
+            named = None
         if named and named.name != draft.subject_name and draft.clarification:
             draft.clarification = re.sub(
                 rf"\b{re.escape(draft.subject_name)}\b",
@@ -154,7 +267,15 @@ def _attach_records(db: Session, shop_id: int, draft: Draft) -> None:
             unique_notes.append(note)
     draft.notes = unique_notes
     for item in draft.items:
-        product = _match_product(item.product_name, products)
+        product, ambiguous = _match_product(item.product_name, products)
+        if ambiguous:
+            names = " or ".join(sorted(row.name for row in ambiguous))
+            draft.recognized = False
+            draft.needs_clarification = True
+            draft.clarification = f"Which product should I use: {names}?"
+            item.product_id = None
+            item.matched = False
+            continue
         if product is None:
             if draft.type in {"sale", "purchase", "credit"}:
                 draft.notes.append(f"{item.product_name} is not in inventory yet. Add it or pick a saved product before confirming.")
@@ -165,27 +286,33 @@ def _attach_records(db: Session, shop_id: int, draft: Draft) -> None:
         item.unit = product.unit or item.unit
 
 
-def _match_product(name: str, products: list[Product]) -> Product | None:
+def _match_product(name: str, products: list[Product]) -> tuple[Product | None, list[Product]]:
     folded = name.casefold().strip()
-    exact = [product for product in products if product.name.casefold() == folded]
-    if exact:
-        return exact[0]
+    exact = [product for product in products if product.name.casefold().strip() == folded]
+    if len(exact) == 1:
+        return exact[0], []
+    if len(exact) > 1:
+        return None, exact
     group = _alias_group(folded)
     if group:
         aliased = [product for product in products if product.name.casefold().strip() in group]
-        if aliased:
-            return aliased[0]
-    tokens = set(folded.split())
-    best: Product | None = None
-    score = 0
+        if len(aliased) == 1:
+            return aliased[0], []
+        if len(aliased) > 1:
+            return None, aliased
+    tokens = {token for token in folded.split() if token}
+    if not tokens:
+        return None, []
+    contained = []
     for product in products:
         product_tokens = set(product.name.casefold().split())
-        if product_tokens and (product_tokens <= tokens or tokens <= product_tokens):
-            overlap = len(product_tokens & tokens)
-            if overlap > score:
-                best = product
-                score = overlap
-    return best
+        if product_tokens and (tokens <= product_tokens or product_tokens <= tokens):
+            contained.append(product)
+    if len(contained) == 1:
+        return contained[0], []
+    if len(contained) > 1:
+        return None, contained
+    return None, []
 
 
 def _summary(draft: Draft, currency: str) -> str:

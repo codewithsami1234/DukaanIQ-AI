@@ -17,3 +17,6 @@ frontend/.env
 coverage/
 .vite/
 storage/
+.vercel/
+*.sqlite
+*.sqlite3

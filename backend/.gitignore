@@ -1,2 +1,13 @@
 .vercel
 .env*
+.venv
+venv
+__pycache__
+.pytest_cache
+.mypy_cache
+*.db
+*.sqlite
+*.sqlite3
+*.pyc
+*.pyo
+storage

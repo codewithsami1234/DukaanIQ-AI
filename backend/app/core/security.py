@@ -17,21 +17,60 @@ class LocalJwtProvider:
 
     name = "local-jwt"
 
-    def issue(self, user_id: int) -> str:
+    def issue(self, db, user_id: int) -> str:
+        from app.models.entities import AuthSession
+
         settings = get_settings()
         expire = datetime.now(timezone.utc) + timedelta(minutes=settings.access_token_expire_minutes)
-        payload = {"sub": str(user_id), "exp": expire}
+        session_id = secrets.token_urlsafe(24)
+        db.add(AuthSession(id=session_id, user_id=user_id, expires_at=expire))
+        db.flush()
+        payload = {"sub": str(user_id), "exp": expire, "jti": session_id}
         token = jwt.encode(payload, jwt_secret(), algorithm=_ALGORITHM)
         if isinstance(token, bytes):
             return token.decode("utf-8")
         return token
 
-    def read_user_id(self, token: str) -> int:
+    def read_user_id(self, db, token: str) -> int:
+        from app.models.entities import AuthSession
+
         try:
             payload = jwt.decode(token, jwt_secret(), algorithms=[_ALGORITHM])
-            return int(payload["sub"])
+            user_id = int(payload["sub"])
+            session_id = payload.get("jti")
+            if not isinstance(session_id, str) or not session_id:
+                raise AppError("Not authenticated.", 401)
+        except AppError:
+            raise
         except (jwt.PyJWTError, KeyError, TypeError, ValueError) as exc:
             raise AppError("Not authenticated.", 401) from exc
+        row = db.get(AuthSession, session_id)
+        now = datetime.now(timezone.utc)
+        if row is None or row.user_id != user_id or row.revoked_at is not None or _as_utc(row.expires_at) <= now:
+            raise AppError("Not authenticated.", 401)
+        return user_id
+
+    def revoke(self, db, token: str) -> None:
+        from app.models.entities import AuthSession
+
+        try:
+            payload = jwt.decode(token, jwt_secret(), algorithms=[_ALGORITHM])
+            session_id = payload.get("jti")
+        except (jwt.PyJWTError, TypeError, ValueError) as exc:
+            raise AppError("Not authenticated.", 401) from exc
+        if not isinstance(session_id, str) or not session_id:
+            raise AppError("Not authenticated.", 401)
+        row = db.get(AuthSession, session_id)
+        if row is None or row.revoked_at is not None:
+            raise AppError("Not authenticated.", 401)
+        row.revoked_at = datetime.now(timezone.utc)
+        db.commit()
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
 
 
 token_provider = LocalJwtProvider()

@@ -5,7 +5,7 @@ import { Button } from "../components/ui/button";
 import { Dialog } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
 import { ErrorBanner } from "../components/common/States";
-import { createCustomer, deleteCustomer, getCustomers, updateCustomer } from "../services/api";
+import { ApiError, createCustomer, deleteCustomer, getCustomers, updateCustomer } from "../services/api";
 import type { Customer } from "../types";
 import { formatMoney } from "../utils/money";
 import type { CustomerValues } from "../utils/validation";
@@ -16,6 +16,8 @@ export function CustomersPage() {
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Customer | null>(null);
+  const [matches, setMatches] = useState<{ id: number; name: string; phone: string }[] | null>(null);
+  const [pending, setPending] = useState<CustomerValues | null>(null);
 
   async function load() {
     setRows((await getCustomers(query)).items);
@@ -25,12 +27,26 @@ export function CustomersPage() {
     load().catch((err: Error) => setError(err.message));
   }, []);
 
-  async function save(values: CustomerValues) {
-    if (editing) await updateCustomer(editing.id, values);
-    else await createCustomer(values);
-    setOpen(false);
-    setEditing(null);
-    await load();
+  async function save(values: CustomerValues, confirm = false) {
+    setError(null);
+    try {
+      const body = { ...values, confirm_duplicate: confirm };
+      if (editing) await updateCustomer(editing.id, body);
+      else await createCustomer(body);
+      setOpen(false);
+      setEditing(null);
+      setMatches(null);
+      setPending(null);
+      await load();
+    } catch (err) {
+      if (err instanceof ApiError && err.matches?.length) {
+        setPending(values);
+        setMatches(err.matches);
+        setError(err.message);
+        return;
+      }
+      setError(err instanceof Error ? err.message : "Could not save the customer.");
+    }
   }
 
   return (
@@ -40,7 +56,7 @@ export function CustomersPage() {
           <h1 className="text-2xl font-extrabold">Customers</h1>
           <p className="text-sm text-muted">Outstanding udhaar is credit given minus repayments.</p>
         </div>
-        <Button onClick={() => { setEditing(null); setOpen(true); }}>Add customer</Button>
+        <Button onClick={() => { setEditing(null); setMatches(null); setPending(null); setOpen(true); }}>Add customer</Button>
       </div>
       <Input className="max-w-xs" placeholder="Search" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void load(); }} />
       <ErrorBanner message={error} />
@@ -75,8 +91,24 @@ export function CustomersPage() {
           key={editing?.id ?? "new"}
           initial={editing ? { name: editing.name, phone: editing.phone, notes: editing.notes } : undefined}
           submitLabel={editing ? "Save customer" : "Add customer"}
-          onSubmit={save}
+          onSubmit={(values) => save(values)}
         />
+        {matches && pending ? (
+          <div role="alert" className="mt-4 space-y-3 rounded-xl border border-clay/40 bg-clay/5 p-3 text-sm">
+            <p>Choose the existing customer, or confirm that this is a different person. Histories are not merged.</p>
+            <ul>
+              {matches.map((match) => (
+                <li key={match.id}>{match.name} · {match.phone || "no phone"}</li>
+              ))}
+            </ul>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" onClick={() => { setOpen(false); setMatches(null); setPending(null); }}>Keep the existing customer</Button>
+              {error?.includes("different person") ? (
+                <Button type="button" onClick={() => void save(pending, true)}>Save as a different person</Button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </Dialog>
     </div>
   );

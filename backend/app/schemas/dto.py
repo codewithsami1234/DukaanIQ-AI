@@ -127,6 +127,7 @@ class CustomerIn(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     phone: str = ""
     notes: str = Field(default="", max_length=400)
+    confirm_duplicate: bool = False
 
     @field_validator("phone")
     @classmethod
@@ -151,6 +152,19 @@ class ItemIn(BaseModel):
     unit: str = Field(default="piece", max_length=20)
     quantity_millis: int = Field(gt=0)
     line_total_paisa: int = Field(gt=0)
+
+
+class RefundLineIn(BaseModel):
+    item_id: int
+    quantity_millis: int = Field(gt=0)
+    line_total_paisa: int = Field(gt=0)
+    restore_stock: bool = True
+
+
+class RefundIn(BaseModel):
+    occurred_on: date
+    description: str = Field(default="", max_length=500)
+    lines: list[RefundLineIn] = Field(min_length=1)
 
 
 class TransactionIn(BaseModel):

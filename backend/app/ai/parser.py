@@ -218,7 +218,7 @@ def _extract_items(clause: str) -> list[DraftItem]:
 def _detect_types(text: str) -> list[str]:
     found: list[str] = []
     checks = [
-        ("repayment", r"\b(wapas|wapis|wasool|repaid|repayment|repay)\b"),
+        ("repayment", r"\b(wapas|wapis|wasool|repaid|repayment|repay|received|receive)\b"),
         ("credit", r"\b(udhaar|udhar|qarz|credit)\b"),
         ("purchase", r"\b(purchase|purchased|bought|khareed\w*|kharid\w*)\b"),
         ("expense", r"\b(bill|kharcha|expense|expenses|paid)\b|\bpay kiya\b|\bpay ki\b"),
@@ -238,6 +238,79 @@ def _primary_type(types: list[str]) -> str | None:
     return None
 
 
+# Spoken amounts the parser is willing to read. Each word is explicit; nothing else is guessed.
+NUMBER_WORDS = {
+    "aadha": Decimal("0.5"),
+    "adha": Decimal("0.5"),
+    "half": Decimal("0.5"),
+    "ek": Decimal("1"),
+    "one": Decimal("1"),
+    "do": Decimal("2"),
+    "two": Decimal("2"),
+    "teen": Decimal("3"),
+    "three": Decimal("3"),
+    "char": Decimal("4"),
+    "chaar": Decimal("4"),
+    "four": Decimal("4"),
+    "paanch": Decimal("5"),
+    "panch": Decimal("5"),
+    "five": Decimal("5"),
+    "chhe": Decimal("6"),
+    "che": Decimal("6"),
+    "six": Decimal("6"),
+    "saat": Decimal("7"),
+    "sat": Decimal("7"),
+    "seven": Decimal("7"),
+    "aath": Decimal("8"),
+    "ath": Decimal("8"),
+    "eight": Decimal("8"),
+    "nau": Decimal("9"),
+    "nine": Decimal("9"),
+    "das": Decimal("10"),
+    "ten": Decimal("10"),
+}
+_NUMBER_ALTS = "|".join(sorted(NUMBER_WORDS, key=len, reverse=True))
+_MULTIPLIER = re.compile(rf"\b({_NUMBER_ALTS})\s+(sau|hundred|hazaar|hazar|thousand)\b")
+_NUMBER_WORD = re.compile(rf"\b({_NUMBER_ALTS})\b")
+_AMBIGUOUS_CHOICE = re.compile(r"\b(?:\d+(?:\.\d+)?|" + _NUMBER_ALTS + r")\s+(?:ya|or)\s+(?:\d+(?:\.\d+)?|" + _NUMBER_ALTS + r")\b")
+
+
+def _spell_numbers(text: str) -> str:
+    """Replace known number words so the existing quantity patterns can read them."""
+
+    def multiplier(match: re.Match[str]) -> str:
+        base = NUMBER_WORDS[match.group(1)]
+        factor = 100 if match.group(2) in {"sau", "hundred"} else 1000
+        return str(int(base * factor))
+
+    def word(match: re.Match[str]) -> str:
+        following = match.string[match.end() :].lstrip()
+        if following.startswith(("ne ", "ko ", "from ")):
+            return match.group(1)
+        value = NUMBER_WORDS[match.group(1)]
+        return format(value, "f")
+
+    replaced = _MULTIPLIER.sub(multiplier, text)
+    return _NUMBER_WORD.sub(word, replaced)
+
+
+def grounded_numbers(text: str) -> set[Decimal]:
+    """Digits and known number words actually written in the message."""
+    normalized = normalize(text)
+    found = {Decimal(token) for token in re.findall(r"\d+(?:\.\d+)?", normalized)}
+    occupied: list[tuple[int, int]] = []
+    for match in _MULTIPLIER.finditer(normalized):
+        base = NUMBER_WORDS[match.group(1)]
+        factor = 100 if match.group(2) in {"sau", "hundred"} else 1000
+        found.add(base * factor)
+        occupied.append(match.span())
+    for match in _NUMBER_WORD.finditer(normalized):
+        if any(not (match.end() <= start or match.start() >= end) for start, end in occupied):
+            continue
+        found.add(NUMBER_WORDS[match.group(1)])
+    return found
+
+
 def _extract_amount(clause: str) -> int | None:
     currency_hits = re.findall(r"(\d+(?:\.\d+)?)\s*(?:rupay|rupees|rupee|rs|pkr)\b", clause)
     if len(currency_hits) == 1:
@@ -250,8 +323,34 @@ def _extract_amount(clause: str) -> int | None:
     return None
 
 
+def _customer_mentions(text: str) -> list[str]:
+    """Every distinct person named with ne, plus ko when the sentence is about udhaar."""
+    found: list[str] = []
+
+    def add(raw: str) -> None:
+        name = _title_name(raw.strip())
+        if not name or name.casefold() in BLOCKED_CUSTOMERS or name.casefold() in NAME_STOP:
+            return
+        if name.casefold() not in {item.casefold() for item in found}:
+            found.append(name)
+
+    for raw in re.findall(r"\b([a-z][a-z]{1,20}(?:\s+[a-z][a-z]{1,20})?)\s+ne\b", text):
+        add(raw)
+    if re.search(r"\b(?:udhaar|udhar|qarz|credit)\b", text):
+        for raw in re.findall(r"\b([a-z][a-z]{1,20})\s+ko\b", text):
+            add(raw)
+    if re.search(r"\b(?:received|receive|wasool|wasooli|repaid|repayment|repay|wapas|wapis)\b", text):
+        for raw in re.findall(r"\bfrom\s+([a-z][a-z]{1,20})\b", text):
+            add(raw)
+    return found
+
+
 def _extract_customer(text: str) -> str | None:
     match = re.search(r"\b([a-z][a-z]{1,20}(?:\s+[a-z][a-z]{1,20})?)\s+ne\b", text)
+    if not match and re.search(r"\b(?:udhaar|udhar|qarz|credit)\b", text):
+        match = re.search(r"\b([a-z][a-z]{1,20})\s+ko\b", text)
+    if not match and re.search(r"\b(?:received|receive|wasool|wasooli|repaid|repayment|repay|wapas|wapis)\b", text):
+        match = re.search(r"\bfrom\s+([a-z][a-z]{1,20})\b", text)
     if not match:
         match = re.search(r"\bcustomer\s+([a-z][a-z]{1,20}(?:\s+[a-z][a-z]{1,20})?)\b", text)
     if not match:
@@ -288,6 +387,7 @@ def _extract_date(text: str, current: date) -> tuple[date, bool]:
             pass
     if re.search(r"\b(aaj|today)\b", text):
         return current, False
+    # "Kal" is always the previous business day here, never tomorrow.
     if re.search(r"\b(kal|yesterday)\b", text):
         return current - timedelta(days=1), False
     if re.search(r"\b(parson|parso)\b", text):
@@ -361,9 +461,32 @@ def parse_text(text: str, today: date) -> Draft:
     if not normalized:
         return _unrecognized(language, raw)
 
+    mentions = _customer_mentions(normalized)
+    if len(mentions) > 1 or _AMBIGUOUS_CHOICE.search(normalized):
+        if len(mentions) > 1:
+            listed = ", ".join(mentions)
+            english = f"I found more than one customer ({listed}). Enter one customer at a time."
+            roman = f"Is jumle mein ek se zyada customer hain ({listed}). Ek customer ki transaction alag likhein."
+        else:
+            english = "Which quantity or amount should I use?"
+            roman = "Kaun si miqdar ya raqam record karun?"
+        return Draft(
+            recognized=False,
+            needs_clarification=True,
+            clarification=_message(language, english, roman),
+            type=None,
+            customer_name=None,
+            customer_id=None,
+            occurred_on=None,
+            date_assumed=False,
+            description=raw,
+            language=language,
+        )
+
     occurred_on, date_assumed = _extract_date(normalized, today)
     customer_name = _extract_customer(normalized)
-    clauses = [part.strip() for part in re.split(r"\b(?:aur|and)\b|;", normalized) if part.strip()]
+    spelled = _spell_numbers(normalized)
+    clauses = [part.strip() for part in re.split(r"\b(?:aur|and)\b|;", spelled) if part.strip()]
     clause_types = [_primary_type(_detect_types(clause)) for clause in clauses]
     present = {item for item in clause_types if item}
     if len(present) > 1:
@@ -414,6 +537,14 @@ def parse_text(text: str, today: date) -> Draft:
                 language,
                 "No date was mentioned. Today is selected and can be changed before you confirm.",
                 "Tareekh nahi likhi gayi. Aaj ki tareekh select hai, confirm se pehle badal sakte hain.",
+            )
+        )
+    elif re.search(r"\bkal\b", normalized):
+        notes.append(
+            _message(
+                language,
+                "Kal is recorded as the previous business day.",
+                "Kal ko pichla business din mana gaya hai.",
             )
         )
 
@@ -555,10 +686,10 @@ def number_tokens(text: str) -> set[Decimal]:
 
 
 def amounts_are_grounded(text: str, draft: Draft) -> bool:
-    """True when every extracted quantity and amount is present in the source text."""
+    """True when every extracted quantity and amount is written in the source text."""
     if not draft.recognized:
         return draft.amount_paisa is None and not draft.items
-    tokens = number_tokens(text)
+    tokens = grounded_numbers(text)
     if draft.items:
         for item in draft.items:
             if millis_decimal(item.quantity_millis) not in tokens:

@@ -15,12 +15,13 @@ Use two terminals.
 ```powershell
 cd backend
 py -m venv .venv
-.\.venv\Scripts\python -m pip install -r requirements.txt
+.\.venv\Scripts\python -m pip install -r requirements.txt -r requirements-dev.txt
 copy ..\.env.example .env
+.\.venv\Scripts\python -m app.db.migrate
 .\.venv\Scripts\python -m uvicorn app.main:app --reload --port 8000
 ```
 
-If `backend/.env` already exists, you can skip the copy. Set `JWT_SECRET` in that file if you want login to survive a restart.
+If `backend/.env` already exists, you can skip the copy. Set `JWT_SECRET` in that file if you want login to survive a restart. The API does not change the database schema on startup. `python -m app.db.migrate` creates or updates the local SQLite file.
 
 - API: http://127.0.0.1:8000
 - Health: http://127.0.0.1:8000/api/health
@@ -40,26 +41,11 @@ The Vite dev server proxies `/api` to the backend. Leave `VITE_API_URL` empty fo
 
 ## Production
 
-The public demo is a Vercel frontend, a Render API, and a Neon PostgreSQL database. Local development keeps SQLite. Startup creates missing tables and does not seed or overwrite shop data.
+The live site is [https://dukaandiq-web.vercel.app](https://dukaandiq-web.vercel.app). Its API is [https://dukaaniq-api-live.vercel.app](https://dukaaniq-api-live.vercel.app). Both run on Vercel Hobby. The database is the existing Neon PostgreSQL branch. Local development keeps SQLite. AWS and Render are not used.
 
-Set these on Render, using your own values:
+The API does not migrate or rewrite rows when it starts. Schema changes run only when you explicitly execute `python -m app.db.migrate`. A production write also requires `--approve-production`. The production branch has already been migrated. Do not run that command against it again unless you intend another schema change. Details are in [docs/deployment.md](docs/deployment.md).
 
-```text
-APP_ENV=production
-JWT_SECRET=replace-with-a-unique-random-string-at-least-32-characters
-DATABASE_URL=postgresql://USER:PASSWORD@HOST/DATABASE?sslmode=require
-CORS_ORIGINS=https://YOUR-APP.vercel.app
-AI_PROVIDER=local
-APP_TIMEZONE=Asia/Karachi
-```
-
-Set this on Vercel before the build:
-
-```text
-VITE_API_URL=https://YOUR-API.onrender.com
-```
-
-`JWT_SECRET` and `DATABASE_URL` stay on the API. The frontend bundle only receives the API address. Full steps and the smoke-test checklist are in [docs/deployment.md](docs/deployment.md). The app has not been deployed.
+API variable names: `APP_ENV`, `JWT_SECRET`, `DATABASE_URL`, `CORS_ORIGINS`, `AI_PROVIDER`, `APP_TIMEZONE`, `RATE_LIMIT_TRUST_PROXY`. Frontend variable name: `VITE_API_URL`. `JWT_SECRET` and `DATABASE_URL` are set on the API project in Vercel, not in the frontend project.
 
 ## Checks
 
@@ -102,4 +88,4 @@ Set `AI_PROVIDER=external` plus `AI_PROVIDER_URL` and `AI_PROVIDER_API_KEY` to t
 
 ## What is not connected
 
-Local development uses SQLite. The production configuration uses Neon PostgreSQL through `DATABASE_URL`, and that database has not been created or deployed from this machine. Amazon RDS, S3, Cognito, and a hosted model are not connected. The local parser is the AI that runs unless you set an external provider.
+Local development uses SQLite. Production data stays in the existing Neon branch. Amazon RDS, S3, Cognito, App Runner, and Render are not connected. The local parser is the AI that runs unless you set an external provider.

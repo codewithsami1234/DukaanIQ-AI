@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { login as loginRequest, me, register as registerRequest, TOKEN_KEY } from "../services/api";
+import { login as loginRequest, logoutSession, me, register as registerRequest, TOKEN_KEY } from "../services/api";
 import type { Shop, User } from "../types";
 
 type AuthState = {
@@ -53,9 +53,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await registerRequest(body);
       },
       logout() {
+        const pending = logoutSession().catch(() => undefined);
         localStorage.removeItem(TOKEN_KEY);
         setUser(null);
         setShop(null);
+        void pending;
       },
     }),
     [user, shop, loading],

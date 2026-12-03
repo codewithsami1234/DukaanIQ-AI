@@ -7,8 +7,8 @@ from app.api.deps import get_current_shop
 from app.api.presenters import transaction_out
 from app.db.session import get_db
 from app.models.entities import Shop
-from app.schemas.dto import TransactionIn
-from app.services.ledger import create_transaction, get_transaction, list_transactions, update_transaction, void_transaction
+from app.schemas.dto import RefundIn, TransactionIn
+from app.services.ledger import create_transaction, get_transaction, list_transactions, refund_sale, update_transaction, void_transaction
 
 router = APIRouter(prefix="/api/transactions", tags=["transactions"])
 
@@ -31,7 +31,7 @@ def listing(
     shop: Shop = Depends(get_current_shop),
     db: Session = Depends(get_db),
 ) -> dict:
-    if type and type not in {"sale", "expense", "purchase", "credit", "repayment"}:
+    if type and type not in {"sale", "expense", "purchase", "credit", "repayment", "refund"}:
         from app.core.errors import AppError
 
         raise AppError("Unknown transaction type.")
@@ -47,6 +47,12 @@ def listing(
         date_to=date_to,
     )
     return {"items": [transaction_out(item) for item in items], "total": total, "page": page, "page_size": page_size}
+
+
+@router.post("/{transaction_id}/refund", status_code=201)
+def refund(transaction_id: int, payload: RefundIn, shop: Shop = Depends(get_current_shop), db: Session = Depends(get_db)) -> dict:
+    tx = refund_sale(db, shop, transaction_id, payload)
+    return transaction_out(get_transaction(db, shop.id, tx.id))
 
 
 @router.get("/{transaction_id}")

@@ -1,11 +1,12 @@
 import json
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_shop
+from app.api.deps import get_current_shop, get_current_user
+from app.core.rate_limit import enforce_parse
 from app.db.session import get_db
-from app.models.entities import Shop
+from app.models.entities import Shop, User
 from app.schemas.dto import AskIn, ParseIn
 from app.services.assistant import ask_question, discard_suggestion, get_conversation, list_conversations, parse_message
 
@@ -13,7 +14,14 @@ router = APIRouter(prefix="/api/ai", tags=["ai"])
 
 
 @router.post("/parse")
-def parse(payload: ParseIn, shop: Shop = Depends(get_current_shop), db: Session = Depends(get_db)) -> dict:
+def parse(
+    payload: ParseIn,
+    request: Request,
+    shop: Shop = Depends(get_current_shop),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    enforce_parse(request, user.id)
     return parse_message(db, shop, payload.text, payload.conversation_id)
 
 

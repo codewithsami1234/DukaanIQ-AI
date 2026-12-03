@@ -10,6 +10,7 @@ vi.mock("../services/api", () => ({
   me: vi.fn(),
   login: vi.fn(),
   register: vi.fn(),
+  logoutSession: vi.fn(async () => undefined),
 }));
 
 const pages = ["/", "/inventory", "/transactions", "/reports"] as const;

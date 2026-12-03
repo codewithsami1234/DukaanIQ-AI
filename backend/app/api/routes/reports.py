@@ -48,7 +48,7 @@ def _render(report: dict, export_format: str, filename: str):
     if export_format == "csv":
         return Response(
             content=report_csv(report),
-            media_type="text/csv",
+            media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{filename}.csv"'},
         )
     if export_format == "pdf":

@@ -63,6 +63,7 @@ def transaction_out(tx: Transaction) -> dict:
         "occurred_on": tx.occurred_on,
         "description": tx.description,
         "total_paisa": tx.total_paisa,
+        "refund_of_id": tx.refund_of_id,
         "items": [
             {
                 "id": item.id,

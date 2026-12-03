@@ -37,7 +37,9 @@ def login(db: Session, payload: LoginIn) -> tuple[User, Shop, str]:
         raise AppError("Incorrect email or password.", 401)
     if user.shop is None:
         raise AppError("Shop not found.", 404)
-    return user, user.shop, token_provider.issue(user.id)
+    token = token_provider.issue(db, user.id)
+    db.commit()
+    return user, user.shop, token
 
 
 def update_shop(db: Session, shop: Shop, payload: ShopUpdate) -> Shop:

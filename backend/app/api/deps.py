@@ -16,7 +16,7 @@ def get_current_user(
 ) -> User:
     if credentials is None or not credentials.credentials:
         raise AppError("Not authenticated.", 401)
-    user_id = token_provider.read_user_id(credentials.credentials)
+    user_id = token_provider.read_user_id(db, credentials.credentials)
     user = db.get(User, user_id)
     if user is None:
         raise AppError("Not authenticated.", 401)
